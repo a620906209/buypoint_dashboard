@@ -1,0 +1,17 @@
+# 環境與暫存
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.tmp
+
+# 個人資料、快取、錯誤紀錄（data/logs）、產出紀錄
+data/*
+# 政策事件為公開資料、手動維護，納入版控
+!data/policy_events.csv
+
+# 本機機密與個人設定
+.env
+config.toml
+.streamlit/secrets.toml
+.claude/settings.local.json
