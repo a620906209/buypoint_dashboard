@@ -65,6 +65,9 @@ def test_journal_empty_and_with_data(web):
     services.load_signals(5)
     at = run_page("journal_page.py")
     assert any(m.label == "快照筆數" for m in at.metric)
+    assert not at.exception
+    import shadow
+    assert shadow.SHADOW_RULES[-1]["rule_id"] in texts(at)    # 🧪 影子規則分頁（預設顯示最新規則）
 
 
 def test_ledger():

@@ -19,6 +19,7 @@
 | `data/investor_profile.txt` | 投資人背景（期間、可承受回撤等） |
 | `data/policy_events.csv` | 國安基金護盤、限空令的起訖（依財政部 / 金管會公告手動維護；結束日空白 = 進行中） |
 | `data/journal.db` | 決策日誌（SQLite，已去重：判定沒變只更新同一筆）。表 `snapshots`；`indicators_json` / `reference_json` / `settings_json` 為 JSON 字串，`user_note` 是使用者寫的「為什麼買 / 不買」 |
+| `data/journal.db` 的 `shadow_*` 表 | **影子運行**（`engine/shadow.py`）：過熱 / 減碼規則只記錄不建議。`shadow_daily` 每個 0050 交易日的指標原始值（200 / 50 日均線乖離、近 250 日報酬、VIX / 台股波動率 / HY OAS 1 年百分位、融資 60 日增幅、美股個股 Put/Call；只用當天已知資料，收盤值寫入後不改寫；`source` = live / backfill）、`shadow_rules` 規則版本（`overheat_trim` 過熱就減碼、`overheat_fade` 過熱後轉弱才減碼、`overheat_greed` 過熱 + 融資 / Put/Call / HY OAS 貪婪確認且排除恐慌）、`shadow_triggers` 每日命中與觸發、`shadow_forward` 事後補寫的 20 / 60 / 250 日含息報酬。評估：`services.load_shadow()`（連續觸發併成一段，每段只取第一天） |
 | `data/cache/`、`data/sec_cache/` | 行情與 SEC 原始檔快取，**不用讀** |
 | `data/logs/app.log` | 錯誤紀錄（含 traceback，1 MB × 3 輪替）。資料抓不到、頁面出錯時**先看這裡** |
 
@@ -88,6 +89,7 @@ engine/
   backtest_*.py     回測（組合規則回測含 ★新規則）
   berkshire.py      SEC EDGAR：13F、Form 4、13D/G、XBRL（現金、國庫券、股票買賣、庫藏股）
   journal.py        決策日誌（SQLite）
+  shadow.py         影子運行：過熱 / 減碼規則只記錄不建議（規則在檔案開頭 SHADOW_RULES；改參數一律 version + 1，同版本改參數會丟 RuleVersionError；不走 config.toml）
   policy.py         國安基金 / 限空令狀態
   llm_export.py     產生 data/llm/ 下的文字紀錄
   macro.py          美國總經數據（FRED：非農、失業率、初領失業金、時薪、CPI、核心 PCE、利率、殖利率利差）；參考用，不計入命中

@@ -41,7 +41,7 @@ st.altair_chart(alt.Chart(long).mark_line(interpolate="step-after", point=True).
     tooltip=[alt.Tooltip("時間:T", format="%Y-%m-%d %H:%M"), "項目:N", "%:Q"]).properties(height=220),
     width="stretch")
 
-t_check, t_log, t_detail = st.tabs(["✅ 紀律檢查", "📓 快照與備註", "🔍 快照細節"])
+t_check, t_log, t_detail, t_shadow = st.tabs(["✅ 紀律檢查", "📓 快照與備註", "🔍 快照細節", "🧪 影子規則"])
 
 with t_check:
     st.markdown("**建議可買的區段**（連續建議可買的快照併成一段）")
@@ -120,3 +120,129 @@ with t_detail:
                                for x in r["reference"].values()]), hide_index=True, width="stretch")
     with st.expander("當時的規則設定"):
         st.code(json.dumps(r["settings"], ensure_ascii=False, indent=2), language="json")
+
+with t_shadow:
+    st.caption("過熱 / 減碼規則的「影子運行」：只記錄會不會觸發，不給建議、不影響今日判斷。"
+               "連續觸發的日子併成一段，每段只取第一天當樣本，再和「所有日子」比較之後的 0050 含息報酬。"
+               "觸發後的報酬若沒有明顯低於全部平均，代表這條規則沒有判斷力。")
+    def _p(x):
+        return "—" if x is None else "%+.1f%%" % x
+
+    import shadow
+    try:
+        S = services.load_shadow()
+        ALL = sorted((services.load_shadow(r["rule_id"], r["version"]) for r in S["rules"]),
+                     key=lambda x: (shadow.rule_order(x["rule_id"]), x["version"]))
+    except Exception as e:  # noqa: BLE001
+        st.error(services._err(e, "影子規則頁"))
+        S, ALL = None, []
+    if S and S["n_days"]:
+        st.markdown("**各規則比較**（觸發後 0050 的含息報酬；**越低於「全部交易日」，代表越能避開之後的下跌**）")
+        b0 = ALL[0]["baseline"]
+        st.dataframe(pd.DataFrame(
+            [{"規則": "全部交易日（對照組）", "觸發幾次": "—", "60 日後": _p(b0["ret_60d"]), "一年後": _p(b0["ret_250d"]),
+              "一年後虧損機率": _p(b0["neg_250d_rate"]).lstrip("+")}]
+            + [{"規則": shadow.label_of(x["rule_id"], x["version"]), "觸發幾次": str(len(x["episodes"])),
+                "60 日後": _p(x["trigger"]["ret_60d"]), "一年後": _p(x["trigger"]["ret_250d"]),
+                "一年後虧損機率": _p(x["trigger"]["neg_250d_rate"]).lstrip("+")} for x in ALL]),
+            hide_index=True, width="stretch")
+        st.caption("「觸發幾次」：連續觸發的日子算一次。一年後的報酬要等一年才有，觸發次數少的規則先別下結論。")
+        labels = [shadow.label_of(x["rule_id"], x["version"]) for x in ALL]
+        pick_rule = st.radio("查看哪一條規則的細節", labels, index=len(labels) - 1, horizontal=True, key="shadow_rule")
+        S = ALL[labels.index(pick_rule)]
+    if not S or not S["n_days"]:
+        st.info("還沒有紀錄。開一次「今日判斷」就會寫入（第一次會用歷史資料回補）。")
+    else:
+        rule = next(r for r in S["rules"] if r["rule_id"] == S["rule_id"] and r["version"] == S["version"])
+        st.markdown("#### %s" % shadow.label_of(rule["rule_id"], rule["version"]))
+        st.markdown(rule["note"])
+        st.caption("程式代號：%s v%d（%s）" % (rule["rule_id"], rule["version"], "賣出側" if rule["side"] == "sell" else "買進側"))
+        with st.expander("規則參數（原始設定）"):
+            st.code(json.dumps(json.loads(rule["params_json"]), ensure_ascii=False, indent=2), language="json")
+        b, t = S["baseline"], S["trigger"]
+        SRC = {"live": "實盤", "backfill": "回補"}
+
+        def _mark(h):
+            return "—" if h is None else ("✅" if h else "·")
+
+        def _v(c):
+            v = c["value"]
+            if v is None:
+                return "—"
+            if isinstance(v, bool):
+                return "是" if v else "否"
+            if c["col"] == "recent_overheat_days":
+                return "%d 天前" % v
+            if c["col"] == "pc_equity":
+                return "%.2f" % v
+            return ("%+.1f%%" if c["col"] in ("dev_ma200_pct", "dev_ma50_pct", "ret_250d_pct", "margin_chg_60d_pct")
+                    else "%.0f") % v
+
+        # ---------------------------------------------------------- ① 今天的狀態
+        lt = S["latest"]
+        n_hit = sum(1 for c in lt["conds"] if c["hit"])
+        p_ = json.loads(rule["params_json"])
+        need = {"overheat_fade": "近期曾過熱，且跌破 50 日均線或 VIX 回升，連續 %d 日",
+                "overheat_greed": "過熱成立 + 至少 1 項貪婪確認 + 不在恐慌區，連續 %d 日"}.get(S["rule_id"])
+        need = need % p_["confirm_days"] if need else "連續 %d 日命中 >= %d 個條件" % (p_["confirm_days"], p_["min_hits"])
+        st.markdown("##### ① 今天的狀態")
+        (st.warning if lt["triggered"] else st.success)(
+            "%s（%s）：%s，命中 %d / %d 個條件。觸發條件：%s。" % (
+                lt["date"], SRC.get(lt["source"], lt["source"]),
+                "**觸發**（影子規則，只記錄、不是建議）" if lt["triggered"] else "**未觸發**",
+                n_hit, len(lt["conds"]), need))
+        st.dataframe(pd.DataFrame([{"達標": _mark(c["hit"]), "指標": c["label"], "現在": _v(c), "門檻": c["threshold"],
+                                    "在問什麼": c["plain"]} for c in lt["conds"]]), hide_index=True, width="stretch")
+        st.caption("✅ = 達到門檻；· = 沒達到；— = 資料不足。過熱 = 漲很多 + 離均線很遠 + 大家都很安心；很熱不代表快到頂。")
+
+        # ---------------------------------------------------------- ② 走勢圖：0050 含息價 + 觸發段
+        st.markdown("##### ② 走勢圖（紅色區塊 = 這條規則觸發的期間，黑點 = 今天）")
+        ser = pd.DataFrame(S["series"])
+        ser["date"] = pd.to_datetime(ser["date"])
+        yrs = st.radio("顯示期間", ["1 年", "3 年", "5 年", "全部"], index=2, horizontal=True, key="shadow_span")
+        if yrs != "全部":
+            ser = ser[ser["date"] >= ser["date"].max() - pd.DateOffset(years=int(yrs.split()[0]))]
+        lo = ser["date"].min()
+        eps_df = pd.DataFrame([{"start": e["start"], "end": e["end"], "days": e["days"],
+                                "一年後": _p(e["ret_250d"]), "60 日後": _p(e["ret_60d"])} for e in S["episodes"]])
+        layers = []
+        if not eps_df.empty:
+            eps_df["start"], eps_df["end"] = pd.to_datetime(eps_df["start"]), pd.to_datetime(eps_df["end"])
+            eps_df = eps_df[eps_df["end"] >= lo]
+            # 只觸發 1 天的段落補一天寬度，否則圖上看不到
+            eps_df["end"] = eps_df[["start", "end"]].max(axis=1) + pd.Timedelta(days=1)
+            layers.append(alt.Chart(eps_df).mark_rect(color="#d62728", opacity=0.22).encode(
+                x="start:T", x2="end:T",
+                tooltip=[alt.Tooltip("start:T", title="開始", format="%Y-%m-%d"), alt.Tooltip("days:Q", title="持續天數"),
+                         alt.Tooltip("60 日後:N", title="60 日後報酬"), alt.Tooltip("一年後:N", title="一年後報酬")]))
+        layers.append(alt.Chart(ser).mark_line(color="#1f77b4").encode(
+            x=alt.X("date:T", title=None), y=alt.Y("adj:Q", title="0050 含息價", scale=alt.Scale(zero=False)),
+            tooltip=[alt.Tooltip("date:T", title="日期", format="%Y-%m-%d"),
+                     alt.Tooltip("adj:Q", title="含息價", format=".2f")]))
+        layers.append(alt.Chart(ser.tail(1)).mark_point(color="black", size=60, filled=True).encode(
+            x="date:T", y="adj:Q"))
+        st.altair_chart(alt.layer(*layers).properties(height=280), width="stretch")
+
+        # ---------------------------------------------------------- ③ 歷次觸發
+        st.markdown("##### ③ 歷次觸發（共 %d 次，最新的在上面；各條件以觸發第一天的數值標記）" % len(S["episodes"]))
+        if S["episodes"]:
+            names = [c["label"] for c in S["episodes"][0]["conds"]]
+            st.dataframe(pd.DataFrame([dict({"開始": e["start"], "結束": e["end"], "持續天數": e["days"],
+                                             "資料來源": SRC.get(e["source"], e["source"])},
+                                            **{n: "%s %s" % (_mark(c["hit"]), _v(c)) for n, c in zip(names, e["conds"])},
+                                            **{"60 日後": _p(e["ret_60d"]), "一年後": _p(e["ret_250d"])})
+                                       for e in reversed(S["episodes"])]), hide_index=True, width="stretch")
+        else:
+            st.caption("這條規則還沒觸發過。")
+
+        # ---------------------------------------------------------- ④ 詳細報酬
+        with st.expander("④ 詳細報酬比較（20 / 60 日、一年後、60 日內最大跌幅）"):
+            st.dataframe(pd.DataFrame([
+                {"樣本": "全部交易日", "筆數": str(S["n_days"]), "20 日後": _p(b["ret_20d"]), "60 日後": _p(b["ret_60d"]),
+                 "一年後": _p(b["ret_250d"]), "一年後虧損機率": _p(b["neg_250d_rate"]).lstrip("+"),
+                 "60 日內最大跌幅": _p(b["max_dd_60d"])},
+                {"樣本": "觸發時（每次取第一天）", "筆數": str(len(S["episodes"])), "20 日後": _p(t["ret_20d"]),
+                 "60 日後": _p(t["ret_60d"]), "一年後": _p(t["ret_250d"]),
+                 "一年後虧損機率": _p(t["neg_250d_rate"]).lstrip("+"), "60 日內最大跌幅": _p(t["max_dd_60d"])},
+            ]), hide_index=True, width="stretch")
+            st.caption("「回補」的日子是用歷史資料算的，等同回測；「實盤」才是當下真的看到的紀錄。")

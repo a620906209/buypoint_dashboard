@@ -128,6 +128,11 @@ def load_signals(days=5):
         snap["journal"] = journal.record(DATA_DIR, snap, ms)
     except Exception as e:  # noqa: BLE001
         snap["journal_error"] = _err(e)
+    try:  # 影子運行（過熱 / 減碼規則只記錄不建議）：寫入失敗不影響判斷結果
+        import shadow
+        snap["shadow"] = shadow.record_from_market(DATA_DIR, ms)
+    except Exception as e:  # noqa: BLE001
+        snap["shadow_error"] = _err(e, "影子運行")
     try:  # 給 LLM 讀的文字紀錄（data/llm/）：寫入失敗不影響判斷結果
         import llm_export
         snap["llm_export"] = llm_export.export_signals(DATA_DIR, snap, ms)
@@ -136,7 +141,8 @@ def load_signals(days=5):
     log_snapshot_errors("今日判斷", [(k, x.get("error")) for k, x in series.items()]
                         + [(k, x.get("error")) for k, x in ref.items()]
                         + [("下跌類型", dt.get("error")), ("政策狀態", policy.get("error")),
-                           ("決策日誌", snap.get("journal_error")), ("LLM 紀錄", snap.get("llm_export_error"))])
+                           ("決策日誌", snap.get("journal_error")), ("影子運行", snap.get("shadow_error")),
+                           ("LLM 紀錄", snap.get("llm_export_error"))])
     return snap
 
 
@@ -560,6 +566,12 @@ def load_journal(window_days=7):
         pctx = []
     return {"rows": rows, "episodes": episodes, "outside": outside, "policy_ctx": pctx,
             "purchases": [(d.isoformat(), p, n) for d, p, n in purchases]}
+
+
+def load_shadow(rule_id=None, version=None, source=None):
+    """影子規則的觸發紀錄與評估（連續觸發併成一段，每段只取第一天）。"""
+    import shadow
+    return shadow.evaluate(DATA_DIR, rule_id, version, source)
 
 
 def save_journal_notes(notes):
